@@ -1,5 +1,5 @@
-# 📚 [Infraestrutura de Software] - [Atividade Individual 1 - Serverless]
-# 👩‍💻 Aluno(a): Isabela Karla de Araújo Silva
+## 📚 [Infraestrutura de Software] - [Atividade Individual 1 - Serverless]
+## 👩‍💻 Aluno(a): Isabela Karla de Araújo Silva
 
 ## Sobre o Projeto
 Projeto desenvolvido com **AWS SAM** para demonstrar a criação e a utilização de uma aplicação serverless na AWS. A solução utiliza API Gateway e AWS Lambda, escrita em Python 3.12, para processar pedidos de emissão de guias.
