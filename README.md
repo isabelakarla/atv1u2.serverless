@@ -278,33 +278,33 @@ As capturas dos testes locais estão organizadas na pasta [`evidencias/`](eviden
 
 ## Análise dos experimentos
 
-### 1. Diferença entre a 1ª e a 2ª invocação com `sam local invoke`
+### 1. Diferença entre a 1ª e a 2ª invocação com `sam local invoke` e fase de `Init`
+Nos testes locais com `sam local invoke -e events/pedido.json`, a 1ª execução registrou `Init Duration: 0.10 ms`, `Duration: 305.88 ms` e `Billed Duration: 306 ms`, enquanto a 2ª registrou `Init Duration: 0.05 ms`, `Duration: 112.52 ms` e `Billed Duration: 113 ms`. A primeira invocação demora mais porque o ambiente local precisa montar o volume de código, preparar o contêiner e executar a inicialização inicial antes de rodar o handler. Na fase de `Init`, o AWS Lambda cria e prepara o ambiente de execução, inicializa o runtime (`python3.12`), carrega o arquivo `app.py` e executa o código de nível superior definido fora do `lambda_handler` (como importações e inicialização de variáveis globais ou conexões); nas invocações seguintes dentro de um ambiente já aquecido, essa fase não precisa ser repetida. Como o `sam local invoke` cria e encerra um contêiner isolado a cada comando, `invocacaoNesteAmbiente` permanece `1` em ambas as execuções.
 
-Nos testes locais com `sam local invoke -e events/pedido.json`, a 1ª execução registrou `Init Duration: 0.10 ms`, `Duration: 305.88 ms` e `Billed Duration: 306 ms`, enquanto a 2ª registrou `Init Duration: 0.05 ms`, `Duration: 112.52 ms` e `Billed Duration: 113 ms`. A primeira chamada demora mais porque o ambiente local monta o volume de código, inicializa o contêiner de runtime e carrega o módulo pela primeira vez, ficando mais rápida na chamada seguinte. Como o `sam local invoke` cria e encerra um contêiner isolado a cada invocação, `invocacaoNesteAmbiente` permanece em `1` em ambas.
+### 2. Comportamento de `invocacaoNesteAmbiente` sem e com `--warm-containers` e estado em variável global
+Sem `--warm-containers` (`sam local start-api`), cada requisição inicia e encerra um contêiner separado, fazendo `invocacaoNesteAmbiente` retornar sempre `1`. Com `--warm-containers LAZY`, o contêiner é mantido ativo e reutilizado entre requisições subsequentes, preservando o estado em memória e incrementando `invocacaoNesteAmbiente` (`1`, `2`, `3`...) enquanto aquele ambiente estiver ativo. Isso demonstra que guardar estado em variável global funciona apenas como cache efêmero dentro de um mesmo ambiente de execução: não garante persistência nem consistência, pois o Lambda pode encerrar o contêiner por inatividade ou escalar múltiplas instâncias paralelas com contadores independentes.
 
-### 2. Comportamento de `invocacaoNesteAmbiente` sem e com `--warm-containers LAZY`
+### 3. Comportamento com `"demorar": true`, limite máximo do Lambda e trabalhos mais longos
+Com `Timeout: 3` no `template.yaml`, enviar `"demorar": true` (que executa `time.sleep(5)`) estoura o limite em `3000.00 ms` (`Function 'HelloWorldFunction' timed out after 3 seconds`) e resulta em erro `502` (`Internal server error`). Após alterar para `Timeout: 10` e reconstruir com `sam build`, a mesma chamada conclui em cerca de 5 segundos e retorna `201` com `G-R-003`. Na AWS Lambda, o tempo máximo de execução de uma invocação é de **15 minutos (900 segundos)**. Para trabalhos mais longos ou sujeitos a ultrapassar esse limite, o ideal é quebrar ou desacoplar o fluxo — por exemplo, recebendo a solicitação via API e enfileirando em Amazon SQS ou EventBridge, orquestrando etapas com AWS Step Functions ou delegando processamentos longos/intensivos para contêineres em Amazon ECS/Fargate ou AWS Batch, persistindo o estado em banco de dados.
 
-Sem `--warm-containers` (`sam local start-api`), cada requisição inicia e encerra um contêiner separado, fazendo `invocacaoNesteAmbiente` retornar sempre `1`. Com `--warm-containers LAZY`, o contêiner é reaproveitado entre requisições subsequentes, mantendo o estado global em memória e incrementando `invocacaoNesteAmbiente` (`1`, `2`, `3`...) enquanto o mesmo ambiente de execução estiver ativo.
+### 4. Estimativa de custo mensal (AWS Lambda — `us-east-1`)
+Considerando **1.000.000 de execuções**, **128 MB** de memória e duração de **100 ms** (`0,1 s`) por execução, com os preços de referência de `US$ 0,20` por milhão de requisições e `US$ 0,0000166667` por GB-s (sem considerar o Free Tier):
 
-### 3. Comportamento com `"demorar": true` em `Timeout: 3` e `Timeout: 10`
+- **Requisições:**
+  $$\frac{1.000.000}{1.000.000} \times \text{US\$ } 0,20 = \text{US\$ } 0,20$$
+- **GB-segundos:**
+  $$\text{Memória em GB} = \frac{128}{1024} = 0,125\text{ GB}$$
+  $$\text{Tempo total} = 1.000.000 \times 0,1\text{ s} = 100.000\text{ s}$$
+  $$\text{Total GB-s} = 100.000 \times 0,125 = 12.500\text{ GB-s}$$
+- **Custo de computação:**
+  $$12.500 \times \text{US\$ } 0,0000166667 \approx \text{US\$ } 0,21\text{ (US\$ } 0,2083\text{)}$$
+- **Custo total:**
+  $$\text{US\$ } 0,20 + \text{US\$ } 0,2083 \approx \text{US\$ } 0,41\text{ (US\$ } 0,4083\text{)}$$
 
-Com `Timeout: 3` no `template.yaml`, a execução com `"demorar": true` (que faz `time.sleep(5)`) estoura o limite em `3000.00 ms` (`Function 'HelloWorldFunction' timed out after 3 seconds`) e resulta em erro `502` (`Internal server error`). Após alterar para `Timeout: 10` e rodar `sam build`, a mesma chamada conclui após cerca de 5 segundos e retorna `201` com a guia gerada (`G-R-003`).
+*(Com o Free Tier permanente da AWS Lambda — 1 milhão de requisições e 400.000 GB-s por mês — o custo nesse cenário seria US$ 0,00.)*
 
-### 4. Relação entre `template.yaml`, `app.py` e `events/pedido.json`
-
-O `template.yaml` define a configuração da função Lambda (`HelloWorldFunction`), runtime (`python3.12`), memória, `Timeout`, pasta de código e rota `POST /guias` no API Gateway. O `app.py` implementa o `lambda_handler` que lê o `body` da requisição, valida `requisicaoId`, gerencia o contador em memória, aplica a espera quando `demorar` é verdadeiro e monta a resposta HTTP. Já o `events/pedido.json` fornece um payload de evento simulado para invocar a função localmente via `sam local invoke`.
-
-### 5. Vantagens e cuidados da validação local antes do deploy
-
-Validar localmente com AWS SAM CLI e Docker permite testar rotas, payloads, timeouts e comportamento de contêiner sem custo na nuvem e com feedback rápido. Por outro lado, a emulação local não substitui testes em ambiente AWS real, pois não reproduz fielmente latências de rede, limites de concorrência, permissões IAM nem o gerenciamento de contêineres em produção.
-
-## Estimativa de custo mensal (AWS Lambda)
-
-Considerando 500.000 invocações/mês, 128 MB de memória (0,125 GB) e duração média de 200 ms (0,2 s) na região `us-east-1` (sem aplicar o Free Tier):
-
-- Requisições: (500.000 / 1.000.000) * US$ 0,20 = US$ 0,10.
-- Computação: 500.000 * 0,2 s = 100.000 s -> 100.000 * 0,125 GB = 12.500 GB-s -> 12.500 * US$ 0,0000166667 ≈ US$ 0,21.
-- Total estimado sem Free Tier: ~US$ 0,31/mês (dentro do Free Tier permanente da AWS Lambda — 1 milhão de requisições e 400.000 GB-s/mês — o custo mensal seria US$ 0,00).
+### 5. Aplicação no Código Vermelho: onde faz sentido e onde não faz
+No contexto do **Código Vermelho**, uma função serverless curta, síncrona e sem estado persistente em memória como `POST /guias` faz sentido em operações pontuais e sob demanda com payload pequeno e resposta rápida — por exemplo, na validação inicial e emissão de guias a partir de uma requisição de bolsas, no registro de eventos leves de movimentação/transferência ou no disparo de notificações assíncronas. Por outro lado, **não** faz sentido utilizar uma função nesse formato para rotinas pesadas ou contínuas que exigem estado compartilhado e controle fino de concorrência — como a ingestão concorrente em lote na análise de consumo com pool fixo de *workers* e ordenação estrita em fila FEFO (*First-Expire, First-Out*), onde múltiplas instâncias efêmeras do Lambda sem coordenação externa comprometeriam a consistência da fila e o controle transacional do estoque.
 
 ## Declaração de uso de IA
 
